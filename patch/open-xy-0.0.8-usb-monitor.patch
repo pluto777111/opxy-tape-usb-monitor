@@ -1,0 +1,397 @@
+diff --git a/builder/core.mjs b/builder/core.mjs
+index 1d3b263..60d566e 100644
+--- a/builder/core.mjs
++++ b/builder/core.mjs
+@@ -11,7 +11,7 @@ export const selectArtwork = Graphics.selectArtwork;
+ // The init preset's authored settings, shared with tooling.adapters.default_preset
+ // (write_builder inlines this same file's content for the offline export).
+ import DEFAULT_PRESET_TEMPLATE from '../tooling/default_preset.json' with { type: 'json' };
+-export const PROFILE_SHA256 = '012ed74bedd6291aaa394bc73ecd768ab05fafc92263b2aea4a4358b21c5eb73';
++export const PROFILE_SHA256 = 'b66f9d8b5fe8529aeb14c1801ed433e2a11394bf11db00a6e62e5f6b28f79d6c';
+ export function requireThat(ok, message) { if (!ok) throw new Error(message); }
+ const check = requireThat;
+ const utf8 = new TextEncoder();
+diff --git a/profiles/opxy-1.2.1.json b/profiles/opxy-1.2.1.json
+index 8bced72..8ece9e8 100644
+--- a/profiles/opxy-1.2.1.json
++++ b/profiles/opxy-1.2.1.json
+@@ -5564,6 +5564,28 @@
+       "after": "00da9011fc7a0000",
+       "move": "engine_state",
+       "service": "fast_memory"
++    },
++    {
++      "kind": "hook",
++      "name": "External audio: tap the independent USB and line input lanes",
++      "address": "0x8d4ff32c",
++      "file_offset": "0x136588",
++      "length": 8,
++      "before": "00e88800fc052832",
++      "symbol": "sdk_dual_input_tap",
++      "call": false,
++      "service": "live_input"
++    },
++    {
++      "kind": "hook",
++      "name": "Tape: add the selected USB send before the stock loop records",
++      "address": "0x8d511486",
++      "file_offset": "0x1486e2",
++      "length": 4,
++      "before": "ffe301f3",
++      "symbol": "sdk_dual_input_tape",
++      "call": true,
++      "service": "live_input"
+     }
+   ],
+   "compiler": "bfin-elf-gcc 8.0.0 (deanm1278/blackfin-plus-gnu e4408a1) + toolchain/gcc patches",
+diff --git a/sdk/platform/opxy-1.2.1/dsp_block.cpp b/sdk/platform/opxy-1.2.1/dsp_block.cpp
+index 7b9b5a3..2addfbd 100644
+--- a/sdk/platform/opxy-1.2.1/dsp_block.cpp
++++ b/sdk/platform/opxy-1.2.1/dsp_block.cpp
+@@ -3,13 +3,17 @@
+ // DSP board, audio context only.
+ #include <opxy/types.hpp>
+ 
++using opxy::u32;
++
+ extern "C" {
+-void sdk_dsp_block() __asm__("sdk_dsp_block");
++void sdk_dual_input_output(u32) __asm__("sdk_dual_input_output") __attribute__((weak));
++void sdk_dsp_block(u32 tx) __asm__("sdk_dsp_block");
+ // One block of output slack's arming step (output_slack.cpp).
+ void sdk_slack_tick() __asm__("sdk_slack_tick");
+ }
+ 
+ // After 8c0c6ffe, the whole DSP callback for one block (dsp_block_hooks.s).
+-void sdk_dsp_block() {
++void sdk_dsp_block(u32 tx) {
++    if (sdk_dual_input_output) sdk_dual_input_output(tx);
+     sdk_slack_tick();
+ }
+diff --git a/sdk/platform/opxy-1.2.1/dsp_block_hooks.s b/sdk/platform/opxy-1.2.1/dsp_block_hooks.s
+index 9bf3853..d05cc57 100644
+--- a/sdk/platform/opxy-1.2.1/dsp_block_hooks.s
++++ b/sdk/platform/opxy-1.2.1/dsp_block_hooks.s
+@@ -14,13 +14,17 @@
+ sdk_dsp_block_audio:
+     LINK 0;
+     [--SP] = R7;
++    [--SP] = R6;
++    R6 = R0;
+     SP += -12;
+     P1 = 0x11a02864;
+     CALL (P1);
+     R7 = R0;
++    R0 = R6;
+     CALL sdk_dsp_block;
+     R0 = R7;
+     SP += 12;
++    R6 = [SP++];
+     R7 = [SP++];
+     UNLINK;
+     RTS;
+diff --git a/sdk/platform/opxy-1.2.1/dual_input_monitor.hpp b/sdk/platform/opxy-1.2.1/dual_input_monitor.hpp
+new file mode 100644
+index 0000000..4424370
+--- /dev/null
++++ b/sdk/platform/opxy-1.2.1/dual_input_monitor.hpp
+@@ -0,0 +1,88 @@
++#pragma once
++#include <opxy/audio.hpp>
++
++namespace opxy { namespace platform { namespace dual_input {
++
++enum Usb : u32 { usb_off, usb_stereo, usb_left, usb_right };
++enum Line : u32 { line_off, line_left, line_right };
++
++struct Route {
++    Usb usb;
++    Line line;
++};
++
++constexpr u32 usb_setting = 14;
++constexpr u32 line_setting = 15;
++constexpr unsigned input_stride = 12;
++constexpr unsigned usb_left_lane = 1, usb_right_lane = 3;
++constexpr unsigned line_left_lane = 4, line_right_lane = 6;
++constexpr unsigned input_headroom = 9; // Match stock Aux 5's input gain headroom.
++
++inline bool enabled(Route route) {
++    return route.usb != usb_off || route.line != line_off;
++}
++
++inline void sample(const i32* raw, Route route, i32& left, i32& right) {
++    const i32 dry = route.line == line_off ? 0 :
++        raw[route.line == line_left ? line_left_lane : line_right_lane] >> input_headroom;
++    left = right = dry;
++    if (route.usb != usb_off) {
++        left += raw[route.usb == usb_right ? usb_right_lane : usb_left_lane] >> input_headroom;
++        right += raw[route.usb == usb_left ? usb_left_lane : usb_right_lane] >> input_headroom;
++    }
++}
++
++inline void monitor_block(const i32* raw, Route from, Route to, i32* left, i32* right) {
++    const bool changing = from.usb != to.usb || from.line != to.line;
++    for (u32 i = 0; i < block_frames; ++i, raw += input_stride) {
++        i32 next_left, next_right;
++        sample(raw, to, next_left, next_right);
++        if (changing) {
++            i32 prev_left, prev_right;
++            sample(raw, from, prev_left, prev_right);
++            const i32 weight = static_cast<i32>(i + 1);
++            next_left = prev_left + ((next_left - prev_left) * weight >> 6);
++            next_right = prev_right + ((next_right - prev_right) * weight >> 6);
++        }
++        left[i] = next_left;
++        right[i] = next_right;
++    }
++}
++
++struct Feed {
++    Usb channel;
++    u32 shift;
++};
++
++inline i32 usb_sample(const i32* raw, Feed feed, bool right) {
++    if (feed.channel == usb_off) return 0;
++    const bool take_right = feed.channel == usb_right || (feed.channel == usb_stereo && right);
++    return raw[take_right ? usb_right_lane : usb_left_lane] >> feed.shift;
++}
++
++inline bool playing(Feed from, Feed to) {
++    return from.channel != usb_off || to.channel != usb_off;
++}
++
++inline void usb_block(const i32* raw, Feed from, Feed to, i32* block) {
++    const bool changing = from.channel != to.channel || from.shift != to.shift;
++    for (u32 i = 0; i < block_frames; ++i, raw += input_stride) {
++        for (u32 side = 0; side < 2; ++side) {
++            i32 value = usb_sample(raw, to, side != 0);
++            if (changing) {
++                const i32 prev = usb_sample(raw, from, side != 0);
++                const i64 diff = static_cast<i64>(value) - prev;
++                value = static_cast<i32>(prev + ((diff * static_cast<i32>(i + 1)) >> 6));
++            }
++            block[i * 2 + side] = value;
++        }
++    }
++}
++
++inline i32 saturating_add(i32 a, i32 b) {
++    const i64 sum = static_cast<i64>(a) + b;
++    constexpr i32 max = 0x7fffffff, min = -max - 1;
++    return sum > max ? max : sum < min ? min : static_cast<i32>(sum);
++}
++
++}}}
+diff --git a/sdk/platform/opxy-1.2.1/live_input_hooks.s b/sdk/platform/opxy-1.2.1/live_input_hooks.s
+index 06ad0e7..65d4546 100644
+--- a/sdk/platform/opxy-1.2.1/live_input_hooks.s
++++ b/sdk/platform/opxy-1.2.1/live_input_hooks.s
+@@ -12,3 +12,39 @@ sdk_live_input_exit:
+     UNLINK;
+     RTS;
+ .size sdk_live_input_exit, .-sdk_live_input_exit
++
++.extern sdk_dual_input_capture
++.global sdk_dual_input_tap
++.type sdk_dual_input_tap, STT_FUNC
++sdk_dual_input_tap:
++    /* Replay the selector's prologue, using its outgoing argument space. */
++    LINK 0x220;
++    [--SP] = (R7:7, P5:4);
++    P5 = R0;
++    SP += -12;
++    CALL sdk_dual_input_capture;
++    R0 = P5;
++    P1.L = 0xf336;
++    P1.H = 0x8d4f;
++    JUMP (P1);
++.size sdk_dual_input_tap, .-sdk_dual_input_tap
++
++.extern sdk_dual_input_tape_send
++.global sdk_dual_input_tape
++.type sdk_dual_input_tape, STT_FUNC
++sdk_dual_input_tape:
++    LINK 0;
++    [--SP] = R0;
++    [--SP] = R1;
++    [--SP] = ASTAT;
++    SP += -12;
++    CALL sdk_dual_input_tape_send;
++    SP += 12;
++    ASTAT = [SP++];
++    R1 = [SP++];
++    R0 = [SP++];
++    UNLINK;
++    P1.L = 0xfa88;
++    P1.H = 0x8d50;
++    JUMP (P1);
++.size sdk_dual_input_tape, .-sdk_dual_input_tape
+diff --git a/sdk/platform/opxy-1.2.1/live_input_stock.cpp b/sdk/platform/opxy-1.2.1/live_input_stock.cpp
+index 0524ff8..4011388 100644
+--- a/sdk/platform/opxy-1.2.1/live_input_stock.cpp
++++ b/sdk/platform/opxy-1.2.1/live_input_stock.cpp
+@@ -1,7 +1,16 @@
+ #include "stock.hpp"
++#include "dual_input_monitor.hpp"
++#include "output_slack.hpp"
+ #include "live_input_transport.hpp"
+ 
+ extern "C" {
++void sdk_dual_input_capture(const opxy::i32*) __asm__("sdk_dual_input_capture");
++void sdk_dual_input_output(opxy::u32) __asm__("sdk_dual_input_output");
++opxy::u32 sdk_slack_queued_render_target(opxy::u32)
++    __asm__("sdk_slack_queued_render_target") __attribute__((weak));
++void sdk_dual_input_tape_send() __asm__("sdk_dual_input_tape_send");
++extern volatile opxy::i32 stock_mix_buses[] __asm__("stock_mix_buses");
++
+ void sdk_live_input_reset() __asm__("sdk_live_input_reset");
+ const opxy::live_input::Controls* sdk_live_input_controls() __asm__("sdk_live_input_controls");
+ void sdk_live_input_prepare(const opxy::live_input::Parameters&) __asm__("sdk_live_input_prepare");
+@@ -11,6 +20,13 @@ void sdk_live_input_finish() __asm__("sdk_live_input_finish");
+ }
+ 
+ namespace {
++namespace dual = opxy::platform::dual_input;
++constexpr opxy::u32 tape_bus_index = 0xb9c / sizeof(opxy::i32);
++dual::Feed usb_out{dual::usb_off, 2}, tape_send{dual::usb_off, dual::input_headroom};
++dual::Feed last_usb_out{}, last_tape_send{};
++opxy::i32 usb_output[2 * opxy::block_frames], tape_output[2 * opxy::block_frames];
++bool usb_ready, tape_ready;
++
+ using namespace opxy::platform::live_input_transport;
+ constexpr opxy::u32 line = 2, inactive = 5;
+ opxy::u32 previous = inactive;
+@@ -18,6 +34,66 @@ bool rendered;
+ opxy::u32 settings;
+ }
+ 
++void sdk_dual_input_capture(const opxy::i32* raw) {
++    using namespace opxy;
++    using namespace opxy::platform;
++    using namespace opxy::platform::live_input_transport;
++    usb_ready = tape_ready = false;
++    if (!raw) {
++        last_usb_out = last_tape_send = {};
++        return;
++    }
++    const auto* controls = sdk_live_input_controls();
++    const u32 token = word(0x84eab39c + (track * words + slot) * 4);
++    if (controls && tagged(token)) {
++        const auto settings = parameters(*controls, token);
++        usb_out = {static_cast<dual::Usb>(settings.choices[0]), 4 - settings.choices[1]};
++        tape_send = {static_cast<dual::Usb>(settings.choices[2]), dual::input_headroom + 4 - settings.choices[3]};
++    }
++    if (dual::playing(last_usb_out, usb_out)) {
++        dual::usb_block(raw, last_usb_out, usb_out, usb_output);
++        usb_ready = true;
++    }
++    if (dual::playing(last_tape_send, tape_send)) {
++        dual::usb_block(raw, last_tape_send, tape_send, tape_output);
++        tape_ready = true;
++    }
++    last_usb_out = usb_out;
++    last_tape_send = tape_send;
++}
++
++void sdk_dual_input_tape_send() {
++    if (!tape_ready) return;
++    tape_ready = false;
++    for (opxy::u32 i = 0; i < 2 * opxy::block_frames; ++i) {
++        auto& sample = stock_mix_buses[tape_bus_index + i];
++        sample = dual::saturating_add(sample, tape_output[i]);
++    }
++}
++
++void sdk_dual_input_output(opxy::u32 tx) {
++    using namespace opxy;
++    using namespace opxy::platform;
++    using namespace opxy::platform::output_slack;
++    if (!usb_ready) return;
++    usb_ready = false;
++    if (half_of(tx) > 1 &&
++        !(sdk_slack_queued_render_target && sdk_slack_queued_render_target(tx))) return;
++    auto* out = reinterpret_cast<i32*>(tx);
++    // Stock stereo USB recording mirrors the main pair. Leave custom channel
++    // maps and multichannel stems to their own selected recording sources.
++    const bool record_main = byte(kUsbMode) == 0;
++    for (u32 side = 0; side < 2; ++side) {
++        i32* main = out + side * 2 * kPlaneWords;
++        i32* record = main + kPlaneWords;
++        for (u32 i = 0; i < block_frames; ++i) {
++            const i32 sample = usb_output[i * 2 + side];
++            main[i] = dual::saturating_add(main[i], sample);
++            if (record_main) record[i] = dual::saturating_add(record[i], sample);
++        }
++    }
++}
++
+ void sdk_live_input_rendered(opxy::u32 source_word) {
+     // Match stock's five-way Aux source selection (8d50fdf4).
+     const opxy::u32 source = ((source_word >> 8) * 5u) >> 23;
+diff --git a/sdk/platform/opxy-1.2.1/output_slack.cpp b/sdk/platform/opxy-1.2.1/output_slack.cpp
+index f2deec4..5d46a70 100644
+--- a/sdk/platform/opxy-1.2.1/output_slack.cpp
++++ b/sdk/platform/opxy-1.2.1/output_slack.cpp
+@@ -11,6 +11,7 @@ void sdk_slack_block(u32 tx, u32 rx) __asm__("sdk_slack_block");
+ u32 sdk_slack_prepare(u32 tx, u32 rx) __asm__("sdk_slack_prepare");
+ // The per-block hook's arming step (dsp_block.cpp).
+ void sdk_slack_tick() __asm__("sdk_slack_tick");
++u32 sdk_slack_queued_render_target(u32 tx) __asm__("sdk_slack_queued_render_target");
+ #ifdef OPXY_LATE_BLOCKS
+ // A build with the late_blocks service: when the delivered block reached the DMA (late_blocks.cpp).
+ void sdk_late_delivered() __asm__("sdk_late_delivered");
+@@ -28,6 +29,10 @@ inline volatile u32* half(u32 index) { return reinterpret_cast<volatile u32*>(os
+ inline void ssync() { __asm__ __volatile__("SSYNC;" : : : "memory"); }
+ }
+ 
++u32 sdk_slack_queued_render_target(u32 tx) {
++    return os::queued_render_target(slack, tx, reinterpret_cast<u32>(queue));
++}
++
+ // 8c0c6ffe's hook, after the whole DSP callback (DSP board): after kArmBlocks blocks, install the wrapper.
+ void sdk_slack_tick() {
+     os::Slack& s = slack;
+diff --git a/sdk/platform/opxy-1.2.1/output_slack.hpp b/sdk/platform/opxy-1.2.1/output_slack.hpp
+index 6eb2a5d..091218c 100644
+--- a/sdk/platform/opxy-1.2.1/output_slack.hpp
++++ b/sdk/platform/opxy-1.2.1/output_slack.hpp
+@@ -65,6 +65,12 @@ inline u32 half_of(u32 tx) {
+     return 2;
+ }
+ 
++// Once slack is armed, the same renderer writes to the queued block that
++// will be delivered on the next DMA iteration.
++inline bool queued_render_target(const Slack& s, u32 tx, u32 queue_address) {
++    return s.state == kArmed && tx == queue_address;
++}
++
+ inline bool quiet_word(u32 v) {
+     const u32 m = (v & 0x80000000u) ? 0u - v : v;
+     return m < kQuiet;
+diff --git a/tooling/native.py b/tooling/native.py
+index b690089..b6ee3e3 100644
+--- a/tooling/native.py
++++ b/tooling/native.py
+@@ -389,7 +389,19 @@ def compiler_paths(directory):
+         require(path.is_file() and path.stat().st_size <= MAX_COMPILER_FILE, f'Missing/oversized compiler file: {path}')
+         require(file_hash(path) == expected, f'Compiler file hash mismatch: {relative}')
+         result[relative] = path
+-    return dict(cxx=result['bin/bfin-elf-g++' + suffix], runtime=result.get(runtime.ARCHIVE))
++    archive = result.get(runtime.ARCHIVE)
++    if archive is None and host_platform() == 'darwin-arm64':
++        # This diagnostic reuses the identical, pinned Blackfin target archive.
++        # Host executables still use the Darwin pins and the pin file is untouched.
++        candidate = child(directory, runtime.ARCHIVE)
++        from .pipeline import toolchains
++        expected = toolchains()['hosts']['windows-x86_64']['compiler'][runtime.ARCHIVE]
++        if candidate.is_file():
++            require(candidate.stat().st_size <= MAX_COMPILER_FILE and file_hash(candidate) == expected,
++                    'Blackfin target archive does not match the reviewed runtime pin')
++            archive = candidate
++    return dict(cxx=result['bin/bfin-elf-g++' + suffix], runtime=archive)
++
+ 
+ 
+ def check_sources(machines):

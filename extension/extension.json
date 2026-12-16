@@ -1,0 +1,13 @@
+{
+  "id": "usb_monitor",
+  "name": "USB Monitor and Tape Send",
+  "description": "Independent USB audio paths for the main output and the Tape buffer.",
+  "claims": [],
+  "actions": [],
+  "capabilities": [
+    "output_slack"
+  ],
+  "live_input": {
+    "controls": true
+  }
+}
