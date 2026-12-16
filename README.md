@@ -1,6 +1,6 @@
-# OP–XY USB Monitor and Tape send
+# OP–XY USB Monitor, Tape Send and Auto-Tune
 
-Play USB-C backing audio alongside the OP–XY's 3.5 mm input. **USB Monitor** adds a dry feed after the project mixer. **USB Tape** feeds the same input into the Tape buffer for slicing and punch-ins. Either route can run independently, and both can run while the 3.5 mm input feeds External Audio.
+Play USB-C backing audio alongside the OP–XY's 3.5 mm input. **USB Monitor** adds a dry feed after the project mixer. **USB Tape** feeds the same input into the Tape buffer for slicing and punch-ins. Either USB route can run independently while the 3.5 mm input feeds External Audio. Enable **Auto-Tune** to process a monophonic vocal from either side of the 3.5 mm jack. The package includes the pitch processor, its controls, and the dry analog feed.
 
 ## Build the standalone package
 
@@ -25,32 +25,27 @@ Use the Open-XY guide to install the entire generated `candidate/` folder and ke
 
 ## Standalone controls
 
-On **Aux 5 → M1**, select and enable **Audio Input** for the 3.5 mm jack. Hold **Shift** to show the USB controls and press **M1** while holding Shift to switch pages.
+On **Aux 5 → M1**, choose and enable **Audio Input** for the 3.5 mm jack. Double-press **M2** to open the routing page. Press **M2** again to advance through the settings and back out.
 
-| Page | Encoder | Control | Default |
-| --- | --- | --- | --- |
-| First | 2 | USB Monitor | Off |
-| First | 3 | USB Level | −12 dB |
-| First | 4 | USB Tape | Off |
-| Second | 1 | Tape Level | 0 dB |
+| M2 page | Encoder 1 | Encoder 2 | Encoder 3 | Encoder 4 |
+| --- | --- | --- | --- | --- |
+| 1 · Routing | Auto-Tune | Analog In | USB Monitor | USB Tape |
+| 2 · Levels | USB Level | Tape Level | Line Dry | Strength |
+| 3 · Gate | Gate | Range | Hold | Release |
+| 4 · Timing | Gate attack | Gate key | Voice hold | Note Hold |
+| 5 · Compressor | Threshold | Ratio | Speed | Makeup |
 
-USB Monitor and USB Tape each offer Off, Stereo, Left, and Right. Both level controls offer −24, −18, −12, −6, and 0 dB. Enable both USB routes to hear the dry backing while punching into the Tape buffer. The dry monitor joins after the project mixer, so project mixer settings do not set its level. Audibility through a project switch still needs a standalone device test. The standalone package uses stock analog input processing. Auto-Tune and the analog channel selectors are part of the integrated build described below.
+- **Auto-Tune** starts off. **Analog In** starts at Stereo. Left and Right select one side and center it, even with Auto-Tune off. Auto-Tune uses the left channel when Analog In is set to Stereo.
+- **USB Monitor** and **USB Tape** each offer Off, Stereo, Left and Right. Both start off. The monitor level starts at −12 dB and Tape Level starts at 0 dB. Both offer −24, −18, −12, −6 and 0 dB.
+- **Line Dry** can add one analog channel straight to the mix after Tape and master processing. Leave it Off if you want only the selected External Audio input.
+- On **M1**, hold or tap **Shift** for Root, Scale and Drive. Tap Shift again for Octave, Out Level and Mode. Click encoder 3 for Low Cut or Full Bass. Encoder 4 is the total analog bypass. Use the **Auto-Tune** row to toggle pitch processing while keeping your Analog In channel selection.
+- On the **Tape** track, use the stock Tape keys to cut up the USB signal whenever USB Tape is on. Leave USB Monitor on for the uninterrupted dry backing alongside the cuts. Analog input continues to use the stock External Audio mixer and sends.
+- The dry USB level comes from the USB Level control across project changes. The host tests cover the USB routes surviving a project reset. Playback continuity during a real project switch still needs an OP–XY test.
 
-## Controls in the integrated build
+For a stereo breakout cable, an example is **Analog In Right**, **Auto-Tune On**, **USB Monitor Left**, and **USB Tape Stereo**. The right analog side feeds the tuner, USB left plays dry, and the stereo USB input goes into the Tape buffer.
 
-Enable **Audio Input** on Aux 5 → M1 for the 3.5 mm input. Double-press **M2** to open the detail pages and press M2 to advance.
+## Host checks
 
-| Detail page | Encoder | Control | Choices and default |
-| --- | --- | --- | --- |
-| 2 | 4 | Tune in | Left or Right. Default Left. This selects the analog channel for pitch correction. |
-| 4 | 3 | USB Monitor | Off, Stereo, Left, Right. Default Off. |
-| 4 | 4 | Line Dry | Off, Left, Right. Default Off. This adds a dry analog channel alongside the tuned channel. |
-| 5 | 1 | USB Level | −24, −18, −12, −6, or 0 dB. Default −12 dB. |
-| 5 | 2 | USB Tape | Off, Stereo, Left, Right. Default Off. |
-| 5 | 3 | Tape Level | −24, −18, −12, −6, or 0 dB. Default 0 dB. This sets the Tape send level. |
-
-For backing tracks and vocals, select Audio Input, enable USB Monitor, and play audio from the host into the OP–XY over USB-C. To cut up the backing while the dry feed keeps playing, also enable USB Tape and trigger the usual Tape keys. For Tape-only playback, turn USB Monitor off. Turn it off when using Aux 5's stock USB Audio input if you want to avoid hearing both routes. [fx+tape keyboard controls](https://github.com/pluto777111/open-xy-fx-tape)
-
-A standard stereo USB recording includes the dry monitor. Custom USB routing and multichannel recording continue to use their assigned sources. Because the dry feed joins after the project mixer, it uses its own level control during project changes.
+After applying the patch, run `python3 sdk.py test --extension ../opxy-tape-usb-monitor/extension` from Open-XY. The tests exercise both analog channels, correction and bypass, presets, the gate and compressor, and the air stage. The SDK's `test_extension_runtime.py` fixture covers the controls, project reset, and independent USB monitor, Tape and Line Dry routes.
 
 The SDK patch includes Open-XY code under the [Open-XY MIT license](LICENSE-OPEN-XY).
